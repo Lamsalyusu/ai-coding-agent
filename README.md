@@ -123,7 +123,7 @@ With hidden tests and no hints:
 ### Setup
 
 ```bash
-git clone <this-repo-url>
+git clone https://github.com/Lamsalyusu/ai-coding-agent
 cd coding-assistant
 uv sync
 ```
