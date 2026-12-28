@@ -11,3 +11,5 @@ wheels/
 .env
 # Benchmark scratch copies
 benchmark/runs/
+# Repos cloned for the agent to work on (each has its own .git)
+workspace/

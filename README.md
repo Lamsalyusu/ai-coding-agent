@@ -17,7 +17,7 @@ uv run main.py "the calculator gives wrong answers for addition, fix it"
 The agent works in a loop:
 
 ```
-1. Gemini reads your request and picks a tool  (read, run, or edit a file)
+1. Gemini reads your request and picks a tool  (search, read, run, test, or edit)
 2. The program runs that tool
 3. The result goes back to Gemini
 4. Repeat until Gemini says "I'm done"
@@ -31,13 +31,19 @@ The agent works in a loop:
 
 | Tool | What it does |
 |---|---|
-| `get_files_info` | List files in a folder |
+| `get_file_tree` | Show every file and folder in the project as a tree |
+| `get_files_info` | List files in one folder, with sizes |
+| `search_code` | Find every line that contains some text (like `grep`) |
 | `get_file_contents` | Read a file |
 | `run_python_file` | Run a Python file (with optional arguments) |
+| `run_tests` | Run the project's tests (`tests.py` or `pytest`) |
 | `edit_file` | Replace one exact snippet of text in a file |
 | `write_file` | Create or overwrite a whole file |
+| `git_diff` | Show the current branch and uncommitted changes *(git repos only)* |
+| `git_commit` | Commit all changes to a new branch, never `main`/`master` *(git repos only)* |
+| `git_push` | Push a branch to the remote *(only with `--allow-push`)* |
 
-Every tool checks that paths stay inside the working folder, so the agent can't read or change files outside it.
+Every file tool checks that paths stay inside the working folder, so the agent can't read or change files outside it.
 
 ---
 
@@ -49,8 +55,8 @@ Initially the agent could only overwrite whole files, which was error-prone and 
 **2. Test-driven feedback loop**
 The agent doesn't get to decide on its own that it's finished. When it says "done", the program runs the project's tests. If they fail, the test output goes back to the model and it has to try again (up to 3 times).
 
-**3. Rate-limit handling**
-The Gemini free tier allows 15 requests per minute. When the API says "too many requests", the agent waits the time the API suggests and retries, instead of crashing.
+**3. Rate-limit and outage handling**
+The Gemini free tier allows 15 requests per minute. When the API says "too many requests", the agent waits the time the API suggests and retries, instead of crashing. "Server busy" errors (503) and stuck requests (2-minute timeout) are retried with increasing waits. In the benchmark, a stuck task counts as a failure instead of stopping the whole run.
 
 **4. Works on any folder (`--dir`)**
 The agent isn't tied to one project: `--dir` chooses the folder it works in.
@@ -58,7 +64,16 @@ The agent isn't tied to one project: `--dir` chooses the folder it works in.
 **5. An evaluation benchmark**
 See [Benchmark](#benchmark) below.
 
-**6. Bug fixes in the original tools**
+**6. Code navigation (`get_file_tree`, `search_code`)**
+In a real repo the agent can't open every file one by one. It looks at the whole layout in one call, then searches for the function or error message it needs and opens only the files that match. Results are capped so a broad search can't flood the model's context.
+
+**7. Tests as a tool, for any project**
+The model can run the tests itself (before a change to see what's broken, and after it to check the fix), not only at the end. The test command is detected automatically (`tests.py`, else `pytest` if there are `test_*.py` files) or set with `--test-cmd`. The model can run the tests but can't choose the command, so it can't use this tool to run arbitrary shell commands.
+
+**8. Git workflow with guard rails**
+When the working folder is a git repository, the agent can review its diff and commit the fix to a new branch. It is never allowed to commit to `main`/`master`, and pushing is off unless you pass `--allow-push`. The git tools only appear when the folder is the repo's root, so the agent can't commit to a parent repository by accident.
+
+**9. Bug fixes in the original tools**
 - Arguments passed to `run_python_file` were split into single characters (`"3 + 5"` became `"3"`, `" "`, `"+"` …).
 - Program output came back as raw bytes (`b'...'`) instead of text.
 - A bad tool call from the model crashed the whole agent instead of being reported back to it.
@@ -94,14 +109,17 @@ If the agent can see every test that grades it, it can "pass" with a fix that on
 |---|---|
 | Visible tests only, prompt describes the symptom | 16/16 |
 | Visible tests only, no hint ("there's a bug somewhere") | 16/16 |
-| **Hidden tests, no hint** | **12/16** |
+| Hidden tests, no hint (first version) | 12/16 |
+| **Hidden tests, no hint (with `get_file_tree`, `search_code` and `run_tests`)** | **13/16** |
 
 With hidden tests and no hints:
 
-| Bug type | Score |
-|---|---|
-| Bugs the visible tests catch | 7/7 |
-| Bugs only the hidden tests catch | 5/9 |
+| Bug type | First version | With navigation and test tools |
+|---|---|---|
+| Bugs the visible tests catch | 7/7 | 7/7 |
+| Bugs only the hidden tests catch | 5/9 | 6/9 |
+
+The latest run is one pass over all 16 tasks; one task was re-run on its own after a network error. With a single run per task, a one-task difference is within run-to-run variation, so the main result is that the new tools didn't make the agent worse. The three remaining failures (`calc_05`, `calc_07`, `todo_03`) are bugs that only the hidden tests catch.
 
 ### What I learned from the results
 
@@ -145,9 +163,16 @@ uv run main.py "find and fix the bug" --dir path/to/project
 
 # print every tool call and token counts
 uv run main.py "what does this project do?" --verbose
+
+# choose the test command yourself
+uv run main.py "fix the failing test" --dir path/to/project --test-cmd "pytest -q tests/"
+
+# work on a real repo: fix, commit to a branch, push
+git clone https://github.com/you/some-repo workspace/some-repo
+uv run main.py "fix the bug in parse(), commit it to a new branch and push it" --dir workspace/some-repo --allow-push
 ```
 
-The agent's feedback loop expects a `tests.py` in the target folder.
+When the agent says it's done, its work is checked with the project's tests (`tests.py`, `pytest`, or `--test-cmd`). If the project has no tests, the agent's answer is printed without that check. `workspace/` is git-ignored, so you can clone repos there for the agent to work on.
 
 ### Run the benchmark
 
@@ -155,6 +180,7 @@ The agent's feedback loop expects a `tests.py` in the target folder.
 uv run benchmark/run_benchmark.py            # all 16 tasks, with symptom hints
 uv run benchmark/run_benchmark.py --vague    # all 16 tasks, no hints
 uv run benchmark/run_benchmark.py 3          # only the first 3 tasks (quick check)
+uv run benchmark/run_benchmark.py --task calc_05_history_swapped   # one task
 ```
 
 A full run takes about 10–20 minutes on the free tier because of rate limits. Afterwards, each task's folder has an `agent_log.txt` showing what the agent did:
@@ -168,10 +194,13 @@ benchmark/runs/<task_name>/agent_log.txt
 ## Project structure
 
 ```
-main.py                 the agent loop, retries, feedback loop, command-line options
-call_function.py        runs the tool the model asked for
-functions/              the agent's tools (read, list, run, edit, write)
+main.py                 command-line options; starts the agent
+agent/agent_loop.py     the agent loop, retries, test feedback loop, which tools each run gets
+call_function.py        the list of local tools; runs the tool the model asked for
+config.py               model name and limits
+functions/              the agent's tools (tree, search, read, run, test, edit, write, git)
 calculator/             a sample project to try the agent on by hand
+workspace/              (git-ignored) clone repos here for the agent to work on
 
 projects/               clean projects used by the benchmark
   calculator/
@@ -196,6 +225,7 @@ benchmark/
 - **The path check uses a simple prefix comparison.** A sibling folder whose name starts with the working folder's name (e.g. `calculator2` next to `calculator`) could slip through. Switching to `os.path.commonpath` would fix it.
 - **One run per task.** LLM output varies between runs, so a single pass or fail can be luck. Running each task several times would measure reliability.
 - **Planned improvements:**
+  - GitHub integration through MCP: read issues and open pull requests, so "fix issue #3" goes from issue to PR
   - detect when the agent repeats the same action and tell it to change approach
   - discourage unrelated rewrites of working code
   - harder tasks: multi-file projects and two bugs at once

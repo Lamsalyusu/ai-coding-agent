@@ -70,24 +70,30 @@ def run_task(task, vague):
     prompt = VAGUE_PROMPT if vague else task["prompt"]
 
     start = time.time()
-    agent = subprocess.run(
-        [sys.executable, "main.py", prompt, "--dir", folder],
-        capture_output=True, text=True, timeout=900,
-    )
+    try:
+        agent = subprocess.run(
+            [sys.executable, "main.py", prompt, "--dir", folder],
+            capture_output=True, text=True, timeout=900,
+        )
+        stdout, stderr, crashed = agent.stdout, agent.stderr, agent.returncode != 0
+    except subprocess.TimeoutExpired as e:
+        # a stuck agent counts as a failure instead of stopping the whole benchmark
+        stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        stderr, crashed = "Agent timed out after 900 seconds", True
     seconds = time.time() - start
-    steps = agent.stdout.count("Calling function")
+    steps = stdout.count("Calling function")
 
     # save what the agent did, so failures can be inspected later
     with open(os.path.join(folder, "agent_log.txt"), "w") as f:
-        f.write(f"PROMPT: {prompt}\n\n{agent.stdout}\n{agent.stderr}")
+        f.write(f"PROMPT: {prompt}\n\n{stdout}\n{stderr}")
 
     visible, hidden = grade(source, folder)
     passed = visible and hidden
 
     print("PASS" if passed else "FAIL", f"- {steps} steps, {seconds:.0f}s",
           f"(visible tests {'pass' if visible else 'FAIL'}, hidden tests {'pass' if hidden else 'FAIL'})")
-    if agent.returncode != 0:
-        print("Agent crashed:", agent.stderr.strip().splitlines()[-1:])
+    if crashed:
+        print("Agent crashed:", stderr.strip().splitlines()[-1:])
     return passed, visible, hidden, not visible_before, steps, seconds
 
 
@@ -96,9 +102,12 @@ def main():
     parser.add_argument("limit", nargs="?", type=int, help="only run the first N tasks")
     parser.add_argument("--vague", action="store_true",
                         help="give every task the same no-hint prompt instead of its bug report")
+    parser.add_argument("--task", help="only run the task with this name")
     args = parser.parse_args()
 
     tasks = TASKS[: args.limit] if args.limit else TASKS
+    if args.task:
+        tasks = [t for t in TASKS if t["name"] == args.task]
 
     results = []
     for task in tasks:
