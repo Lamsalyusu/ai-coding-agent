@@ -10,8 +10,10 @@ from functions.get_file_contents import schema_get_file_content
 from functions.run_python_file import schema_run_python_file
 from functions.write_files import schema_write_file
 from functions.edit_file import schema_edit_file
+from functions.search_code import schema_search_code
 from call_function import call_function
 from google.genai import errors
+from functions.search_code import search_code
 import time
 import subprocess
 
@@ -93,7 +95,8 @@ def main():
             schema_get_file_content,
             schema_run_python_file,
             schema_write_file,
-            schema_edit_file
+            schema_edit_file,
+            schema_search_code
         ]
     )
 
