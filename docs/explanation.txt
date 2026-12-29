@@ -1,2 +1,306 @@
-""
+AI CODING AGENT - HOW THE PROJECT WORKS
+=======================================
 
+1. WHAT THE PROJECT IS
+----------------------
+An AI agent, written in Python, that finds and fixes bugs in code.
+
+You give it a request in plain English ("fix issue #43", "the calculator adds
+wrong, fix it"). A language model (Gemini, or gpt-oss through Groq) decides
+what to do, and the program carries it out with tools: show the project
+layout, search the code, read files, edit files, run the tests, commit with
+git, and talk to GitHub through MCP.
+
+The agent does not decide by itself that it is finished. When it says "done",
+the program runs the project's tests. If they fail, the failure output goes
+back to the model and it has to try again.
+
+The project also has a benchmark: 16 planted bugs in 3 small projects, graded
+with hidden tests, so the agent's quality is measured rather than guessed.
+Latest score: 13/16 (no hints in the prompt, graded with hidden tests).
+
+
+2. HOW ONE RUN WORKS
+--------------------
+    uv run main.py "fix issue #43" --repo owner/name --github --allow-push
+
+    main.py
+      |- reads the command-line options
+      |- --repo: clones the repo into workspace/ (or updates it)
+      |- creates the model client (Gemini or Groq)
+      '- calls run_agent()
+
+    agent/agent_loop.py: run_agent()
+      |- build_tools(): picks which tools this run gets
+      |     local tools always, git tools if the folder is a git repo,
+      |     GitHub tools (MCP) if --github is given
+      '- the loop, up to --max-steps times:
+            1. send the conversation to the model
+            2. the model asks for tools -> run them, send back the results
+            3. the model says "done"   -> run the tests
+                  pass -> print the answer, stop
+                  fail -> send the test output back, go to 1
+                          (stop after 3 failures)
+
+
+3. FEATURES
+-----------
+ 1. Code navigation      : get_file_tree shows the whole project at once;
+                           search_code finds every line containing some text.
+ 2. Targeted edits       : edit_file replaces one exact snippet that must be
+                           unique in the file, instead of rewriting whole files.
+ 3. Test feedback loop   : the agent's work is checked with the tests when it
+                           says it's done; failures are sent back to the model.
+ 4. Tests as a tool      : the model can also run the tests itself (run_tests).
+                           The test command is detected automatically
+                           (tests.py, or pytest if there are test_*.py files)
+                           or set with --test-cmd (e.g. a TypeScript compiler
+                           check). The model can't choose the command.
+ 5. Git workflow         : git_diff, git_commit (never to main/master),
+                           git_push (only with --allow-push).
+ 6. GitHub through MCP   : read issues and open pull requests using GitHub's
+                           official MCP server.
+ 7. Repo setup           : --repo owner/name clones or updates the repo in
+                           workspace/ and always starts from the latest main.
+ 8. Safety rules         : every file tool stays inside the working folder;
+                           no commits to main/master; without --allow-push the
+                           agent can only READ from GitHub (no push, no
+                           comments, no PRs); git tools only appear when the
+                           folder is the repo's own root.
+ 9. Two model providers  : --provider gemini or --provider groq. Each provider
+                           translates its own message format, so the same
+                           tools and benchmark work with both.
+10. Error handling       : waits and retries on rate limits and "server busy"
+                           errors; stops with a clear message when the daily
+                           quota is used up; requests time out after 2 minutes;
+                           if gpt-oss calls a tool that doesn't exist, it is
+                           reminded of the real tools and tries again.
+11. Benchmark            : 16 tasks, visible + hidden tests, per-task logs,
+                           can run on any provider/model for comparison.
+
+
+4. COMMAND-LINE OPTIONS (main.py)
+---------------------------------
+  prompt         what you want the agent to do
+  --dir          folder the agent works in (default: calculator)
+  --repo         GitHub repo "owner/name"; cloned into workspace/ and used as --dir
+  --github       give the agent GitHub tools through MCP (needs --repo)
+  --allow-push   let the agent push branches, comment and open pull requests
+  --test-cmd     command that checks the work (default: auto-detect)
+  --provider     gemini or groq (default from config.py)
+  --model        model name (default from config.py)
+  --max-steps    max model calls in one run (default 20)
+  --verbose      print every tool call with its arguments, and token counts
+
+Keys go in .env (never committed):
+  GEMINI_API_KEY, GROQ_API_KEY, GITHUB_TOKEN
+
+
+5. FILES AND FUNCTIONS
+----------------------
+
+main.py
+  The entry point.
+  main()
+      Reads the command-line options. If --repo is given, calls
+      prepare_repo() to clone/update it. Creates the model client with
+      create_client() and starts run_agent().
+
+config.py
+  Settings in one place, no functions.
+  MAX_CHARS            max characters a tool returns to the model (10000)
+  PROVIDER             default provider ("gemini")
+  GEMINI_MODEL         default Gemini model
+  GROQ_MODEL           default Groq model
+  GROQ_BASE_URL        Groq's OpenAI-compatible API address
+  MAX_ITERS            default max steps per run (20)
+  MAX_TEST_FAILURES    give up after this many failed test checks (3)
+  MAX_RATE_LIMIT_WAIT  if a rate limit asks us to wait longer than this
+                       (120 s), it's the daily quota, so stop instead
+
+call_function.py
+  The list of local tools, and the function that runs one.
+  function_map         tool name -> Python function
+  tool_declarations    the tools' schemas, which tell the model how to call them
+  call_function(call, working_directory, function_map, verbose)
+      Runs the tool the model asked for and returns its result. Unknown tool
+      names, bad arguments and crashes inside a tool all come back as an
+      "Error: ..." text, so the model can see the problem and try again
+      instead of the whole agent crashing.
+
+agent/agent_loop.py
+  The agent's brain: which tools a run gets, and the main loop.
+  SYSTEM_PROMPT        the instructions every run starts with (explore with
+                       the tree/search, fix only what's needed, run the tests)
+  GIT_PROMPT, PUSH_PROMPT, GITHUB_PROMPT, PUSH_STEPS, NO_PUSH_STEPS
+                       extra instructions added only when those tools are on;
+                       GITHUB_PROMPT gives the issue -> fix -> test -> commit
+                       -> push -> pull request steps
+  GITHUB_WRITE_TOOLS   GitHub tools that change things (PR, comment); only
+                       given with --allow-push
+  build_tools(working_dir, test_cmd, allow_push, repo, default_branch)
+      Starts from the local tools and adds: run_tests (with the test command
+      fixed), git tools if the folder is a git repo, git_push if
+      --allow-push, GitHub tools if a repo is given. Returns the tools, their
+      schemas, the system prompt, and the GitHub client (to close later).
+  run_agent(client, prompt, working_dir, ...)
+      Builds the tools, creates the provider, runs the loop. Always closes
+      the GitHub connection at the end, even after a crash. If the provider
+      gives up (quota used up...), prints the reason instead of a traceback.
+  _agent_loop(llm, prompt, working_dir, verbose, test_cmd, funcs, max_steps)
+      The loop itself: ask the model -> run the tools it asks for -> repeat.
+      When the model says it's done, run the tests and either finish or send
+      the failures back.
+
+agent/providers.py
+  Talks to the model APIs. Every provider has the same 3 methods, so the
+  loop doesn't care which model it's using:
+      add_user(text)             add a user message
+      step() -> (text, calls)    ask the model; calls = tools it wants to run
+      add_tool_results(results)  send the tool results back
+  ProviderError        raised when the model can't be used right now (quota
+                       used up, request too large, API unreachable)
+  ToolCall             one tool request from the model: id, name, args
+  create_client(provider)
+      Makes the API client: Gemini's SDK, or the openai SDK pointed at Groq.
+  create_provider(provider, client, model, system_prompt, declarations)
+      Makes the matching provider object.
+  GeminiProvider
+      Keeps the conversation in Gemini's format.
+      _generate_with_retry() retries "server busy" (503) errors and timeouts,
+      waits on per-minute rate limits, and stops with a clear message when
+      the daily quota is used up.
+  to_json_schema(declaration)
+      Converts a tool's schema to plain JSON schema for OpenAI-style APIs.
+  OpenAIProvider
+      Works with any OpenAI-compatible API (used for Groq). Keeps the
+      conversation in OpenAI's format. step() also handles gpt-oss calling a
+      tool that doesn't exist: it tells the model the real tool names and
+      tries again (up to 3 times).
+
+agent/repo_setup.py
+  prepare_repo(repo)
+      For --repo owner/name: clones the repo into workspace/<name>, or, if
+      it's already there, fetches and switches to the latest default branch.
+      Refuses to continue if the folder has uncommitted changes. Returns the
+      folder and the default branch name.
+  _git(cwd, *args)
+      Runs one git command and raises an error if it fails.
+
+functions/  (the local tools the model can call)
+  get_file_tree.py
+    get_file_tree(working_directory, directory)
+        Shows every file and folder as an indented tree, in one call.
+        Skips .git, __pycache__, .venv, node_modules; stops at 200 entries.
+  get_files_info.py
+    get_files_info(working_directory, directory)
+        Lists one folder's files with their sizes.
+  search_code.py
+    search_code(working_directory, pattern, directory)
+        Like grep: returns every line containing the text, as
+        "path:line_number: line". Stops at 50 matches.
+  get_file_contents.py
+    get_file_contents(working_directory, file_path)
+        Reads a file (up to MAX_CHARS characters).
+  edit_file.py
+    edit_file(working_directory, file_path, old, new)
+        Replaces one exact piece of text. If the text isn't found, or is
+        found more than once, it returns an error so the model can give
+        more context.
+  write_files.py
+    write_file(working_directory, file_path, contents)
+        Creates or overwrites a whole file (creates folders if needed).
+  run_python_file.py
+    run_python_file(working_directory, file_path, args)
+        Runs a Python file with optional arguments and returns its output.
+        30 second timeout.
+  run_tests.py
+    get_test_command(working_directory, test_cmd)
+        Decides how to run the tests: --test-cmd if given, else tests.py,
+        else pytest if there are test_*.py / *_test.py files, else none.
+    run_test_command(working_directory, command)
+        Runs the tests; returns (passed, output). Keeps the end of long
+        output, where the failure summary is. 60 second timeout.
+    run_tests(working_directory, test_cmd)
+        The tool the model calls: returns "Tests PASSED/FAILED" + output.
+  git_tools.py
+    is_git_repo(working_directory)
+        True only if the folder is a repo's own root (has .git), so the agent
+        can never commit to a parent repository by accident.
+    git_diff(working_directory)
+        Current branch, changed files and the diff.
+    git_commit(working_directory, branch, message)
+        Switches to the branch (creates it if needed) and commits everything.
+        Refuses main/master and invalid branch names.
+    git_push(working_directory, branch)
+        Pushes the branch to origin. Refuses main/master.
+    _check_branch_name(), _git()
+        Helpers for the safety checks and for running git.
+
+  Every file tool first checks that the path stays inside the working folder.
+
+mcp_client/  (GitHub integration through MCP)
+  client.py
+    GitHubMCPClient
+        Keeps one connection to GitHub's MCP server open for the whole run.
+        MCP is async but the agent loop is not, so the connection lives in
+        its own event loop on a background thread, and normal code hands work
+        to it and waits for the answer.
+        start()       connect with GITHUB_TOKEN
+        list_tools()  the tools GitHub offers (47)
+        call_tool()   run one tool, return its result as text
+                      (GitHub errors come back as "Error from GitHub: ...")
+        close()       close the session, then stop the background thread
+    main()
+        Quick check: connect and print every tool name.
+  tool_registry.py
+    GITHUB_TOOLS
+        The 4 GitHub tools the model gets: issue_read, list_issues,
+        create_pull_request, add_issue_comment (a small model gets confused
+        by 47 tools).
+    PREFIX = "github_"
+        Added to each name, because GitHub also has tools called search_code
+        and get_file_contents that would otherwise replace our local ones.
+    make_caller(client, tool_name)
+        Makes a normal function that calls one GitHub tool. (A function
+        factory, so each caller remembers its own tool name.)
+    load_github_tools(allowed)
+        Connects, keeps the allowed tools, and returns (functions, schemas,
+        client) in the same shape as the local tools. The schemas are
+        GitHub's own JSON schemas, passed to the model as they are.
+
+benchmark/
+  tasks.py
+    TASKS: the 16 bugs. Each has the project, the file, the exact text to
+    break (old -> new), a symptom prompt and a difficulty level.
+  run_benchmark.py
+    run_task()        copies a clean project, plants the bug, runs the agent,
+                      grades the result, saves agent_log.txt
+    make_task_folder() fresh copy of the project + the planted bug, without
+                      the hidden tests
+    grade()           puts the original test files back (so editing the
+                      tests can't help) and runs the visible and hidden tests
+    clear_pycache()   removes stale .pyc files that could hide an edit
+    run_tests()       runs one test file
+    main()            options: a task limit, --vague (no hints), --task NAME,
+                      --provider, --model; prints the results table
+
+projects/
+  calculator/, todo/, textutils/: the clean projects used by the benchmark.
+  Each has tests.py (the agent sees it) and hidden_tests.py (grading only).
+
+calculator/       a sample project to try the agent on by hand
+workspace/        (git-ignored) repos cloned with --repo
+
+
+6. KNOWN LIMITS
+---------------
+- Small models wander on vague issues in big repos. A test command that fails
+  on the bug (e.g. a compiler check) gives the model a direct hint, and
+  --max-steps 40 gives it room.
+- Free tiers are small: gemini-3.5-flash allows 20 requests a day; Groq allows
+  8000 tokens per request/minute and 100 requests a day, which is tight for
+  big repos because every step resends the whole conversation.
+- run_python_file and the auto-detected tests are Python-only; other
+  languages need --test-cmd.
+- One benchmark run per task, so small score differences can be luck.
