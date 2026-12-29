@@ -28,10 +28,11 @@ class GitHubMCPClient:
         self._ready = threading.Event()
         self._error = None
         self._stop = None
+        self._session_task = None
 
     def start(self):
         self._thread.start()
-        asyncio.run_coroutine_threadsafe(self._run(), self._loop)
+        self._session_task = asyncio.run_coroutine_threadsafe(self._run(), self._loop)
         if not self._ready.wait(timeout=CALL_TIMEOUT):
             raise TimeoutError("Timed out connecting to the GitHub MCP server")
         if self._error:
@@ -68,10 +69,17 @@ class GitHubMCPClient:
         return text or "(no output)"
 
     def close(self):
+        # 1. tell _run() to leave its "async with" blocks, which closes the session
         if self._stop is not None:
             self._loop.call_soon_threadsafe(self._stop.set)
-        self._thread.join(timeout=5)
+        if self._session_task is not None:
+            try:
+                self._session_task.result(timeout=5)
+            except Exception:
+                pass
+        # 2. then stop the event loop, which ends the background thread
         self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=5)
 
 
 def main():
