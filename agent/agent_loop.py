@@ -1,9 +1,7 @@
-import time
-import httpx2  # the HTTP library google-genai uses
 from functools import partial
-from google.genai import errors, types
 from call_function import call_function, function_map, tool_declarations
-from config import MODEL, MAX_ITERS, MAX_TEST_FAILURES
+from config import PROVIDER, MAX_ITERS, MAX_TEST_FAILURES
+from agent.providers import create_provider, ProviderError
 from functions.run_tests import run_tests, schema_run_tests, get_test_command, run_test_command
 from functions.git_tools import (is_git_repo, git_diff, git_commit, git_push,
                                  schema_git_diff, schema_git_commit, schema_git_push)
@@ -47,32 +45,31 @@ Only commit when the user asks you to, and only after the tests pass.
 PUSH_PROMPT = """-Push a branch to GitHub (git_push), only when the user asks you to.
 """
 
-def generate_with_retry(client, messages, config, max_retries=5):
-    for attempt in range(max_retries):
-        try:
-            return client.models.generate_content(
-                model=MODEL,
-                contents=messages,
-                config=config
-            )
-        except (errors.ServerError, httpx2.TimeoutException) as e:
-            # 503 "high demand", other server errors and timeouts are usually temporary
-            if attempt == max_retries - 1:
-                raise
-            delay = 10 * (attempt + 1)
-            print(f" -{type(e).__name__}, waiting {delay}s before retrying...")
-            time.sleep(delay)
-        except errors.ClientError as e:
-            if e.code != 429 or attempt == max_retries - 1:
-                raise
-            delay = 15
-            for detail in (e.details or {}).get("error", {}).get("details", []):
-                if detail.get("@type", "").endswith("RetryInfo"):
-                    delay = float(detail["retryDelay"].rstrip("s")) + 1
-            print(f" -Rate limited, waiting {delay:.0f}s before retrying...")
-            time.sleep(delay)
+# GitHub tools that change things on GitHub; only given with --allow-push
+GITHUB_WRITE_TOOLS = {"github_create_pull_request", "github_add_issue_comment"}
 
-def build_tools(working_dir, test_cmd=None, allow_push=False):
+GITHUB_PROMPT = """
+You are working on the GitHub repository {repo} (default branch: {default_branch}).
+You can use GitHub tools: github_issue_read (use method "get" to read an issue),
+github_list_issues{write_tools}.
+Always pass owner="{owner}" and repo="{name}" to them.
+
+When asked to fix an issue:
+1. Read the issue with github_issue_read. The issue describes a symptom; the cause may be in a different file.
+2. Find and fix the cause, changing as little as possible.
+3. Run the tests to check the fix.
+4. Commit with git_commit to a branch named like "fix/issue-<number>", with a message like "fix: <what you fixed>".
+{push_steps}"""
+
+PUSH_STEPS = """5. Push the branch with git_push.
+6. Open a pull request with github_create_pull_request: head = your branch, base = "{default_branch}",
+   and a body that explains the cause and the fix and ends with "Fixes #<number>".
+"""
+
+NO_PUSH_STEPS = """Pushing is turned off for this run: stop after committing. Do not push, comment or open a pull request.
+"""
+
+def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default_branch="main"):
     # start from the local tools, then add the ones that depend on this run's options
     funcs = dict(function_map)
     declarations = list(tool_declarations)
@@ -92,58 +89,70 @@ def build_tools(working_dir, test_cmd=None, allow_push=False):
             declarations.append(schema_git_push)
             system_prompt += PUSH_PROMPT
 
-    return funcs, declarations, system_prompt
+    # GitHub tools through MCP, only when a repo is given (--repo with --github)
+    github_client = None
+    if repo:
+        from mcp_client.tool_registry import load_github_tools
+        github_funcs, github_declarations, github_client = load_github_tools()
+        if not allow_push:
+            # without --allow-push the agent may only read from GitHub: no comments, no PRs
+            github_funcs = {k: v for k, v in github_funcs.items() if k not in GITHUB_WRITE_TOOLS}
+            github_declarations = [d for d in github_declarations if d.name not in GITHUB_WRITE_TOOLS]
+        funcs.update(github_funcs)
+        declarations += github_declarations
 
-def run_agent(client, prompt, working_dir, verbose=False, test_cmd=None, allow_push=False):
-    funcs, declarations, system_prompt = build_tools(working_dir, test_cmd, allow_push)
-    test_command = get_test_command(working_dir, test_cmd)
-
-    messages = [
-        types.Content(
-            role="user",
-            parts=[types.Part(text=prompt)]
+        owner, name = repo.split("/")
+        steps = (PUSH_STEPS if allow_push else NO_PUSH_STEPS).format(default_branch=default_branch)
+        system_prompt += GITHUB_PROMPT.format(
+            repo=repo, owner=owner, name=name, default_branch=default_branch,
+            write_tools=", github_add_issue_comment, github_create_pull_request" if allow_push else "",
+            push_steps=steps,
         )
-    ]
 
-    config = types.GenerateContentConfig(
-        tools=[types.Tool(function_declarations=declarations)],
-        system_instruction=system_prompt
-    )
+    return funcs, declarations, system_prompt, github_client
+
+def run_agent(client, prompt, working_dir, verbose=False, test_cmd=None, allow_push=False,
+              repo=None, default_branch="main", provider=PROVIDER, model=None, max_steps=MAX_ITERS):
+    funcs, declarations, system_prompt, github_client = build_tools(
+        working_dir, test_cmd, allow_push, repo, default_branch)
+    try:
+        llm = create_provider(provider, client, model, system_prompt, declarations)
+        _agent_loop(llm, prompt, working_dir, verbose, test_cmd, funcs, max_steps)
+    except ProviderError as e:
+        print(f"Stopped: {e}")
+    finally:
+        # always close the GitHub connection, even if the run crashed
+        if github_client is not None:
+            github_client.close()
+
+def _agent_loop(llm, prompt, working_dir, verbose, test_cmd, funcs, max_steps):
+    test_command = get_test_command(working_dir, test_cmd)
+    llm.add_user(prompt)
 
     test_failures = 0
-    for i in range(MAX_ITERS):
+    for i in range(max_steps):
 
-        response = generate_with_retry(client, messages, config)
+        text, calls = llm.step()
 
-        if response is None or response.usage_metadata is None:
-            print("response is malformed")
-            return
-        if verbose:
+        if verbose and llm.usage:
             print(f"user prompt:{prompt}")
-            print(f"Prompt tokens:{response.usage_metadata.prompt_token_count}")
-            print(f"Response tokens:{response.usage_metadata.candidates_token_count}")
+            print(f"Prompt tokens:{llm.usage[0]}")
+            print(f"Response tokens:{llm.usage[1]}")
 
-        if response.candidates:
-            for candidate in response.candidates:
-                if candidate is None or candidate.content is None:
-                    continue
-                messages.append(candidate.content)
-
-        if response.function_calls:
-            for function_call_part in response.function_calls:
-                result = call_function(function_call_part, working_dir, funcs, verbose)
-                messages.append(result)
+        if calls:
+            results = [(call, call_function(call, working_dir, funcs, verbose)) for call in calls]
+            llm.add_tool_results(results)
             continue
 
         # the model says it's done: check its work with the tests
         if test_command is None:
-            print(response.text)
+            print(text)
             print("No tests found, so the result was not checked")
             return
 
         passed, output = run_test_command(working_dir, test_command)
         if passed:
-            print(response.text)
+            print(text)
             print("Test passed")
             return
 
@@ -154,11 +163,6 @@ def run_agent(client, prompt, working_dir, verbose=False, test_cmd=None, allow_p
             return
 
         print(" -Tests failed, sending results back to the model")
-        messages.append(
-            types.Content(
-                role="user",
-                parts=[types.Part(text=f"The tests failed. Fix the code. Test output:\n{output}")]
-            )
-        )
+        llm.add_user(f"The tests failed. Fix the code. Test output:\n{output}")
 
-    print(f"Stopped: reached the limit of {MAX_ITERS} steps without finishing")
+    print(f"Stopped: reached the limit of {max_steps} steps without finishing")
