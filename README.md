@@ -73,7 +73,10 @@ The model can run the tests itself (before a change to see what's broken, and af
 **8. Git workflow with guard rails**
 When the working folder is a git repository, the agent can review its diff and commit the fix to a new branch. It is never allowed to commit to `main`/`master`, and pushing is off unless you pass `--allow-push`. The git tools only appear when the folder is the repo's root, so the agent can't commit to a parent repository by accident.
 
-**9. Bug fixes in the original tools**
+**9. Pluggable model providers**
+The agent loop doesn't depend on one model's API. Each provider (Gemini, or any OpenAI-compatible API such as Groq) translates between its own message format and the loop, so the same tools and the same benchmark run on either: `--provider groq` uses `openai/gpt-oss-120b` by default.
+
+**10. Bug fixes in the original tools**
 - Arguments passed to `run_python_file` were split into single characters (`"3 + 5"` became `"3"`, `" "`, `"+"` …).
 - Program output came back as raw bytes (`b'...'`) instead of text.
 - A bad tool call from the model crashed the whole agent instead of being reported back to it.
@@ -150,6 +153,8 @@ Create a `.env` file in the project folder:
 
 ```
 GEMINI_API_KEY=your_key_here
+GROQ_API_KEY=your_key_here        # optional, for --provider groq
+GITHUB_TOKEN=your_token_here      # optional, for --github (needs Issues, Pull requests, Contents: read and write)
 ```
 
 ### Run the agent
@@ -163,6 +168,9 @@ uv run main.py "find and fix the bug" --dir path/to/project
 
 # print every tool call and token counts
 uv run main.py "what does this project do?" --verbose
+
+# use Groq (gpt-oss-120b) instead of Gemini; needs GROQ_API_KEY in .env
+uv run main.py "find and fix the bug" --dir path/to/project --provider groq
 
 # choose the test command yourself
 uv run main.py "fix the failing test" --dir path/to/project --test-cmd "pytest -q tests/"

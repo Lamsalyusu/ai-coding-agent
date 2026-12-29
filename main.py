@@ -1,9 +1,10 @@
 import os
 import argparse
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 from agent.agent_loop import run_agent
+from agent.repo_setup import prepare_repo
+from config import PROVIDER, GEMINI_MODEL, GROQ_MODEL, MAX_ITERS
+from agent.providers import create_client, ProviderError
 
 def main():
     parser = argparse.ArgumentParser(description="AI coding agent that fixes bugs and checks its fixes with tests")
@@ -12,14 +13,29 @@ def main():
     parser.add_argument("--dir", default="calculator", help="folder the agent works in")
     parser.add_argument("--test-cmd", help='command that runs the tests, e.g. "pytest -q" (default: auto-detect)')
     parser.add_argument("--allow-push", action="store_true", help="let the agent push branches to the git remote")
+    parser.add_argument("--repo", help='GitHub repo "owner/name": cloned or updated in workspace/, then used as --dir')
+    parser.add_argument("--github", action="store_true", help="give the agent GitHub tools (issues, PRs) through MCP; needs --repo")
+    parser.add_argument("--provider", choices=["gemini", "groq"], default=PROVIDER, help=f"which model API to use (default: {PROVIDER})")
+    parser.add_argument("--model", help=f"model name (default: {GEMINI_MODEL} for gemini, {GROQ_MODEL} for groq)")
+    parser.add_argument("--max-steps", type=int, default=MAX_ITERS, help=f"max model calls per run (default: {MAX_ITERS})")
     args = parser.parse_args()
 
-    load_dotenv()
-    # timeout is in milliseconds: a stuck request fails after 2 minutes instead of hanging forever
-    client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"),
-                          http_options=types.HttpOptions(timeout=120_000))
+    if args.github and not args.repo:
+        parser.error("--github needs --repo owner/name, so the agent knows which repository to use")
 
-    run_agent(client, args.prompt, args.dir, args.verbose, args.test_cmd, args.allow_push)
+    default_branch = "main"
+    if args.repo:
+        args.dir, default_branch = prepare_repo(args.repo)
+
+    load_dotenv()
+    try:
+        client = create_client(args.provider)
+    except ProviderError as e:
+        parser.error(str(e))
+
+    run_agent(client, args.prompt, args.dir, args.verbose, args.test_cmd, args.allow_push,
+              repo=args.repo if args.github else None, default_branch=default_branch,
+              provider=args.provider, model=args.model, max_steps=args.max_steps)
 
 if __name__ == "__main__":
     main()

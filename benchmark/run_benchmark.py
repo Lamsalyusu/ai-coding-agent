@@ -58,7 +58,7 @@ def make_task_folder(task):
     return source, folder
 
 
-def run_task(task, vague):
+def run_task(task, vague, agent_args):
     print(f"\n=== {task['name']} ({task['level']}) ===")
     source, folder = make_task_folder(task)
 
@@ -72,7 +72,7 @@ def run_task(task, vague):
     start = time.time()
     try:
         agent = subprocess.run(
-            [sys.executable, "main.py", prompt, "--dir", folder],
+            [sys.executable, "main.py", prompt, "--dir", folder, *agent_args],
             capture_output=True, text=True, timeout=900,
         )
         stdout, stderr, crashed = agent.stdout, agent.stderr, agent.returncode != 0
@@ -103,7 +103,15 @@ def main():
     parser.add_argument("--vague", action="store_true",
                         help="give every task the same no-hint prompt instead of its bug report")
     parser.add_argument("--task", help="only run the task with this name")
+    parser.add_argument("--provider", help="passed on to the agent (gemini or groq)")
+    parser.add_argument("--model", help="passed on to the agent")
     args = parser.parse_args()
+
+    agent_args = []
+    if args.provider:
+        agent_args += ["--provider", args.provider]
+    if args.model:
+        agent_args += ["--model", args.model]
 
     tasks = TASKS[: args.limit] if args.limit else TASKS
     if args.task:
@@ -111,12 +119,12 @@ def main():
 
     results = []
     for task in tasks:
-        result = run_task(task, args.vague)
+        result = run_task(task, args.vague, agent_args)
         if result is not None:
             results.append((task, *result))
 
     mode = "vague prompt" if args.vague else "symptom prompts"
-    print(f"\n===== RESULTS ({mode}) =====")
+    print(f"\n===== RESULTS ({mode}{', ' + ' '.join(agent_args) if agent_args else ''}) =====")
     print(f"{'task':34} {'level':7} {'result':6} {'visible':8} {'hidden':7} {'steps':>5} {'time':>5}")
     for task, passed, visible, hidden, bug_visible, steps, seconds in results:
         name = task["name"] + ("" if bug_visible else " *")

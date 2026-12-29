@@ -8,6 +8,7 @@ dependencies = [
     "google-genai>=3.11.1",
     "httpx2>=2.18.1",
     "mcp>=2.4.1",
+    "openai>=3.76.1",
     "pytest>=9.2.0",
     "python-dotenv==1.1.0",
 ]

@@ -5,7 +5,6 @@ from functions.write_files import write_file, schema_write_file
 from functions.edit_file import edit_file, schema_edit_file
 from functions.search_code import search_code, schema_search_code
 from functions.get_file_tree import get_file_tree, schema_get_file_tree
-from google.genai import types
 
 # the local tools every run gets: name -> python function
 function_map = {
@@ -29,34 +28,21 @@ tool_declarations = [
     schema_get_file_tree,
 ]
 
-def call_function(function_call_part,working_directory,function_map=function_map,verbose=False):
+def call_function(call,working_directory,function_map=function_map,verbose=False):
+    # call has .name and .args (see agent/providers.py); returns the tool's result,
+    # which the provider then wraps in its own message format
     if verbose:
-        print(f"Calling function:{function_call_part.name}({function_call_part.args})")
+        print(f"Calling function:{call.name}({call.args})")
     else:
-        print(f" -Calling function: {function_call_part.name }")
+        print(f" -Calling function: {call.name }")
 
-    func = function_map.get(function_call_part.name)
+    func = function_map.get(call.name)
     if func is None:
-        return types.Content(
-            role="user",
-            parts=[
-                types.Part.from_function_response(
-                    name= function_call_part.name,
-                    response={'error': f"Unknown function:{function_call_part.name}"}
-                )
-            ]
-        )
+        return f"Error: Unknown function: {call.name}"
+    if call.args is None:
+        return f"Error: the arguments for {call.name} were not valid JSON"
 
     try:
-        result = func(working_directory,**(function_call_part.args or {}))
+        return func(working_directory,**call.args)
     except Exception as e:
-        result = f"Error calling {function_call_part.name}: {e}"
-    return types.Content(
-        role="user",
-        parts=[
-            types.Part.from_function_response(
-                name=function_call_part.name,
-                response={"result":result}
-            )
-        ]
-    )
+        return f"Error calling {call.name}: {e}"
