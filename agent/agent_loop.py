@@ -2,6 +2,7 @@ from functools import partial
 from call_function import call_function, function_map, tool_declarations
 from config import PROVIDER, MAX_ITERS, MAX_TEST_FAILURES
 from agent.providers import create_provider, ProviderError
+from agent.merge_guard import MergeGuard
 from functions.run_tests import run_tests, schema_run_tests, get_test_command, run_test_command
 from functions.git_tools import (is_git_repo, git_diff, git_commit, git_push,
                                  schema_git_diff, schema_git_commit, schema_git_push)
@@ -46,7 +47,10 @@ PUSH_PROMPT = """-Push a branch to GitHub (git_push), only when the user asks yo
 """
 
 # GitHub tools that change things on GitHub; only given with --allow-push
-GITHUB_WRITE_TOOLS = {"github_create_pull_request", "github_add_issue_comment"}
+GITHUB_WRITE_TOOLS = {"github_create_pull_request", "github_add_issue_comment", "github_merge_pull_request"}
+
+# extra GitHub tools for --auto-merge: review the PR's diff, then merge it
+AUTO_MERGE_TOOLS = ["pull_request_read", "merge_pull_request"]
 
 GITHUB_PROMPT = """
 You are working on the GitHub repository {repo} (default branch: {default_branch}).
@@ -69,7 +73,18 @@ PUSH_STEPS = """5. Push the branch with git_push.
 NO_PUSH_STEPS = """Pushing is turned off for this run: stop after committing. Do not push, comment or open a pull request.
 """
 
-def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default_branch="main"):
+AUTO_MERGE_STEPS = """7. Review your pull request: read its diff with github_pull_request_read (method "get_diff",
+   pullNumber = your PR's number). Check that it fixes the issue, changes nothing unrelated, and has no mistakes.
+8. Post your review as a comment on the PR with github_add_issue_comment (issue_number = the PR's number):
+   what the change does, and whether it is safe to merge.
+9. If the review found a problem: fix it, run the tests, commit and push again, then review again.
+10. If the review is good and the tests pass, merge with github_merge_pull_request (merge_method "squash").
+   The issue closes automatically because the PR body says "Fixes #<number>".
+You can only merge the pull request you opened in this run, and only if the tests passed after your last edit.
+"""
+
+def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default_branch="main",
+                auto_merge=False):
     # start from the local tools, then add the ones that depend on this run's options
     funcs = dict(function_map)
     declarations = list(tool_declarations)
@@ -92,8 +107,9 @@ def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default
     # GitHub tools through MCP, only when a repo is given (--repo with --github)
     github_client = None
     if repo:
-        from mcp_client.tool_registry import load_github_tools
-        github_funcs, github_declarations, github_client = load_github_tools()
+        from mcp_client.tool_registry import load_github_tools, GITHUB_TOOLS
+        allowed = GITHUB_TOOLS + AUTO_MERGE_TOOLS if auto_merge else GITHUB_TOOLS
+        github_funcs, github_declarations, github_client = load_github_tools(allowed)
         if not allow_push:
             # without --allow-push the agent may only read from GitHub: no comments, no PRs
             github_funcs = {k: v for k, v in github_funcs.items() if k not in GITHUB_WRITE_TOOLS}
@@ -103,18 +119,24 @@ def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default
 
         owner, name = repo.split("/")
         steps = (PUSH_STEPS if allow_push else NO_PUSH_STEPS).format(default_branch=default_branch)
+        if auto_merge:
+            steps += AUTO_MERGE_STEPS
+            # the merge rules are checked in code, not just asked for in the prompt
+            MergeGuard().install(funcs)
         system_prompt += GITHUB_PROMPT.format(
             repo=repo, owner=owner, name=name, default_branch=default_branch,
-            write_tools=", github_add_issue_comment, github_create_pull_request" if allow_push else "",
+            write_tools=(", github_add_issue_comment, github_create_pull_request" if allow_push else "")
+                        + (", github_pull_request_read, github_merge_pull_request" if auto_merge else ""),
             push_steps=steps,
         )
 
     return funcs, declarations, system_prompt, github_client
 
 def run_agent(client, prompt, working_dir, verbose=False, test_cmd=None, allow_push=False,
-              repo=None, default_branch="main", provider=PROVIDER, model=None, max_steps=MAX_ITERS):
+              repo=None, default_branch="main", provider=PROVIDER, model=None, max_steps=MAX_ITERS,
+              auto_merge=False):
     funcs, declarations, system_prompt, github_client = build_tools(
-        working_dir, test_cmd, allow_push, repo, default_branch)
+        working_dir, test_cmd, allow_push, repo, default_branch, auto_merge)
     try:
         llm = create_provider(provider, client, model, system_prompt, declarations)
         _agent_loop(llm, prompt, working_dir, verbose, test_cmd, funcs, max_steps)

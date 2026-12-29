@@ -71,10 +71,10 @@ In a real repo the agent can't open every file one by one. It looks at the whole
 The model can run the tests itself (before a change to see what's broken, and after it to check the fix), not only at the end. The test command is detected automatically (`tests.py`, else `pytest` if there are `test_*.py` files) or set with `--test-cmd`. The model can run the tests but can't choose the command, so it can't use this tool to run arbitrary shell commands.
 
 **8. Git workflow with guard rails**
-When the working folder is a git repository, the agent can review its diff and commit the fix to a new branch. It is never allowed to commit to `main`/`master`, and pushing is off unless you pass `--allow-push`. The git tools only appear when the folder is the repo's root, so the agent can't commit to a parent repository by accident.
+When the working folder is a git repository, the agent can review its diff and commit the fix to a new branch. It is never allowed to commit to `main`/`master`, and pushing is off unless you pass `--allow-push`. With `--auto-merge`, the agent also reviews its own pull request's diff, posts the review as a comment, and merges it, which closes the issue. The merge rules are enforced in code (`agent/merge_guard.py`), not only in the prompt: it can only merge the PR it opened in the same run, and only if the tests passed after its last edit. The git tools only appear when the folder is the repo's root, so the agent can't commit to a parent repository by accident.
 
 **9. Pluggable model providers**
-The agent loop doesn't depend on one model's API. Each provider (Gemini, or any OpenAI-compatible API such as Groq) translates between its own message format and the loop, so the same tools and the same benchmark run on either: `--provider groq` uses `openai/gpt-oss-120b` by default.
+The agent loop doesn't depend on one model's API. Each provider (Gemini, or any OpenAI-compatible API such as NVIDIA's) translates between its own message format and the loop, so the same tools and the same benchmark run on either: `--provider nvidia` uses `nvidia/nemotron-3.5-super-vl-120b-a12b` by default.
 
 **10. Bug fixes in the original tools**
 - Arguments passed to `run_python_file` were split into single characters (`"3 + 5"` became `"3"`, `" "`, `"+"` …).
@@ -153,7 +153,7 @@ Create a `.env` file in the project folder:
 
 ```
 GEMINI_API_KEY=your_key_here
-GROQ_API_KEY=your_key_here        # optional, for --provider groq
+NVIDIA_API_KEY=your_key_here      # optional, for --provider nvidia (build.nvidia.com)
 GITHUB_TOKEN=your_token_here      # optional, for --github (needs Issues, Pull requests, Contents: read and write)
 ```
 
@@ -169,8 +169,8 @@ uv run main.py "find and fix the bug" --dir path/to/project
 # print every tool call and token counts
 uv run main.py "what does this project do?" --verbose
 
-# use Groq (gpt-oss-120b) instead of Gemini; needs GROQ_API_KEY in .env
-uv run main.py "find and fix the bug" --dir path/to/project --provider groq
+# use NVIDIA Nemotron instead of Gemini; needs NVIDIA_API_KEY in .env
+uv run main.py "find and fix the bug" --dir path/to/project --provider nvidia
 
 # choose the test command yourself
 uv run main.py "fix the failing test" --dir path/to/project --test-cmd "pytest -q tests/"
@@ -178,6 +178,9 @@ uv run main.py "fix the failing test" --dir path/to/project --test-cmd "pytest -
 # work on a real repo: fix, commit to a branch, push
 git clone https://github.com/you/some-repo workspace/some-repo
 uv run main.py "fix the bug in parse(), commit it to a new branch and push it" --dir workspace/some-repo --allow-push
+
+# GitHub issue -> fix -> PR -> self-review -> merge (closes the issue)
+uv run main.py "fix issue #12" --repo you/some-repo --github --allow-push --auto-merge
 ```
 
 When the agent says it's done, its work is checked with the project's tests (`tests.py`, `pytest`, or `--test-cmd`). If the project has no tests, the agent's answer is printed without that check. `workspace/` is git-ignored, so you can clone repos there for the agent to work on.

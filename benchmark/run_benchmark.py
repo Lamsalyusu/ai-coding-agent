@@ -103,7 +103,7 @@ def main():
     parser.add_argument("--vague", action="store_true",
                         help="give every task the same no-hint prompt instead of its bug report")
     parser.add_argument("--task", help="only run the task with this name")
-    parser.add_argument("--provider", help="passed on to the agent (gemini or groq)")
+    parser.add_argument("--provider", help="passed on to the agent (gemini or nvidia)")
     parser.add_argument("--model", help="passed on to the agent")
     args = parser.parse_args()
 

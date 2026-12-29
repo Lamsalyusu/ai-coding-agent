@@ -6,7 +6,7 @@ AI CODING AGENT - HOW THE PROJECT WORKS
 An AI agent, written in Python, that finds and fixes bugs in code.
 
 You give it a request in plain English ("fix issue #43", "the calculator adds
-wrong, fix it"). A language model (Gemini, or gpt-oss through Groq) decides
+wrong, fix it"). A language model (Gemini, or NVIDIA Nemotron) decides
 what to do, and the program carries it out with tools: show the project
 layout, search the code, read files, edit files, run the tests, commit with
 git, and talk to GitHub through MCP.
@@ -27,7 +27,7 @@ Latest score: 13/16 (no hints in the prompt, graded with hidden tests).
     main.py
       |- reads the command-line options
       |- --repo: clones the repo into workspace/ (or updates it)
-      |- creates the model client (Gemini or Groq)
+      |- creates the model client (Gemini or NVIDIA)
       '- calls run_agent()
 
     agent/agent_loop.py: run_agent()
@@ -67,15 +67,20 @@ Latest score: 13/16 (no hints in the prompt, graded with hidden tests).
                            agent can only READ from GitHub (no push, no
                            comments, no PRs); git tools only appear when the
                            folder is the repo's own root.
- 9. Two model providers  : --provider gemini or --provider groq. Each provider
+ 9. Two model providers  : --provider gemini or --provider nvidia. Each provider
                            translates its own message format, so the same
                            tools and benchmark work with both.
 10. Error handling       : waits and retries on rate limits and "server busy"
                            errors; stops with a clear message when the daily
                            quota is used up; requests time out after 2 minutes;
-                           if gpt-oss calls a tool that doesn't exist, it is
+                           if the model calls a tool that doesn't exist, it is
                            reminded of the real tools and tries again.
-11. Benchmark            : 16 tasks, visible + hidden tests, per-task logs,
+11. Auto-merge           : with --auto-merge the agent reads its PR's diff,
+                           posts a review comment and merges the PR, which
+                           closes the issue. Enforced in code: only the PR it
+                           opened in this run, only if the tests passed after
+                           its last edit.
+12. Benchmark            : 16 tasks, visible + hidden tests, per-task logs,
                            can run on any provider/model for comparison.
 
 
@@ -86,14 +91,16 @@ Latest score: 13/16 (no hints in the prompt, graded with hidden tests).
   --repo         GitHub repo "owner/name"; cloned into workspace/ and used as --dir
   --github       give the agent GitHub tools through MCP (needs --repo)
   --allow-push   let the agent push branches, comment and open pull requests
+  --auto-merge   let the agent review and merge its own PR, which closes the issue
+                 (needs --github and --allow-push)
   --test-cmd     command that checks the work (default: auto-detect)
-  --provider     gemini or groq (default from config.py)
+  --provider     gemini or nvidia (default from config.py)
   --model        model name (default from config.py)
   --max-steps    max model calls in one run (default 20)
   --verbose      print every tool call with its arguments, and token counts
 
 Keys go in .env (never committed):
-  GEMINI_API_KEY, GROQ_API_KEY, GITHUB_TOKEN
+  GEMINI_API_KEY, NVIDIA_API_KEY, GITHUB_TOKEN
 
 
 5. FILES AND FUNCTIONS
@@ -111,8 +118,8 @@ config.py
   MAX_CHARS            max characters a tool returns to the model (10000)
   PROVIDER             default provider ("gemini")
   GEMINI_MODEL         default Gemini model
-  GROQ_MODEL           default Groq model
-  GROQ_BASE_URL        Groq's OpenAI-compatible API address
+  NVIDIA_MODEL         default NVIDIA model (Nemotron 3.5 Super 120B)
+  NVIDIA_BASE_URL      NVIDIA's OpenAI-compatible API address
   MAX_ITERS            default max steps per run (20)
   MAX_TEST_FAILURES    give up after this many failed test checks (3)
   MAX_RATE_LIMIT_WAIT  if a rate limit asks us to wait longer than this
@@ -162,7 +169,7 @@ agent/providers.py
                        used up, request too large, API unreachable)
   ToolCall             one tool request from the model: id, name, args
   create_client(provider)
-      Makes the API client: Gemini's SDK, or the openai SDK pointed at Groq.
+      Makes the API client: Gemini's SDK, or the openai SDK pointed at NVIDIA.
   create_provider(provider, client, model, system_prompt, declarations)
       Makes the matching provider object.
   GeminiProvider
@@ -173,10 +180,22 @@ agent/providers.py
   to_json_schema(declaration)
       Converts a tool's schema to plain JSON schema for OpenAI-style APIs.
   OpenAIProvider
-      Works with any OpenAI-compatible API (used for Groq). Keeps the
-      conversation in OpenAI's format. step() also handles gpt-oss calling a
+      Works with any OpenAI-compatible API (used for NVIDIA). Keeps the
+      conversation in OpenAI's format. step() also handles the model calling a
       tool that doesn't exist: it tells the model the real tool names and
       tries again (up to 3 times).
+
+agent/merge_guard.py
+  MergeGuard
+      The safety rules for --auto-merge, checked in code. install(funcs)
+      wraps four tools:
+        run_tests                   remembers whether the last run passed
+        edit_file / write_file      any edit resets that to "not passed"
+        github_create_pull_request  remembers the number of the PR it opened
+        github_merge_pull_request   refuses unless the PR was opened in this
+                                    run AND the tests passed after the last edit
+  pr_number_from_result(result)
+      Finds the PR number in GitHub's answer (JSON "number" or a /pull/N URL).
 
 agent/repo_setup.py
   prepare_repo(repo)
@@ -298,9 +317,8 @@ workspace/        (git-ignored) repos cloned with --repo
 - Small models wander on vague issues in big repos. A test command that fails
   on the bug (e.g. a compiler check) gives the model a direct hint, and
   --max-steps 40 gives it room.
-- Free tiers are small: gemini-3.5-flash allows 20 requests a day; Groq allows
-  8000 tokens per request/minute and 100 requests a day, which is tight for
-  big repos because every step resends the whole conversation.
+- Free tiers are small: gemini-3.5-flash allows 20 requests a day, and NVIDIA's
+  free API has its own credits and rate limits.
 - run_python_file and the auto-detected tests are Python-only; other
   languages need --test-cmd.
 - One benchmark run per task, so small score differences can be luck.

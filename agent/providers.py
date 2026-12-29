@@ -5,7 +5,7 @@
     provider.add_tool_results(results)  send back [(ToolCall, result), ...]
 
 So the agent loop doesn't care whether it's talking to Gemini or to an
-OpenAI-compatible API like Groq.
+OpenAI-compatible API like NVIDIA's.
 """
 import json
 import os
@@ -17,7 +17,7 @@ from google import genai
 from google.genai import errors, types
 from openai import OpenAI, APIStatusError, APIConnectionError
 
-from config import GEMINI_MODEL, GROQ_MODEL, GROQ_BASE_URL, MAX_RATE_LIMIT_WAIT
+from config import GEMINI_MODEL, NVIDIA_MODEL, NVIDIA_BASE_URL, MAX_RATE_LIMIT_WAIT
 
 class ProviderError(Exception):
     """The model can't be reached right now (quota used up, request too large...)."""
@@ -33,19 +33,20 @@ def create_client(provider):
         # timeout is in milliseconds: a stuck request fails after 2 minutes instead of hanging forever
         return genai.Client(api_key=os.getenv("GEMINI_API_KEY"),
                             http_options=types.HttpOptions(timeout=120_000))
-    if provider == "groq":
-        if not os.getenv("GROQ_API_KEY"):
-            raise ProviderError("GROQ_API_KEY is not set; add it to .env")
+    if provider == "nvidia":
+        api_key = (os.getenv("NVIDIA_API_KEY") or "").strip()
+        if not api_key:
+            raise ProviderError("NVIDIA_API_KEY is not set; add it to .env")
         # the SDK retries rate limits and server errors itself, waiting as the API asks
-        return OpenAI(api_key=os.getenv("GROQ_API_KEY"), base_url=GROQ_BASE_URL,
+        return OpenAI(api_key=api_key, base_url=NVIDIA_BASE_URL,
                       timeout=120, max_retries=5)
     raise ValueError(f"unknown provider: {provider}")
 
 def create_provider(provider, client, model, system_prompt, declarations):
     if provider == "gemini":
         return GeminiProvider(client, model or GEMINI_MODEL, system_prompt, declarations)
-    if provider == "groq":
-        return OpenAIProvider(client, model or GROQ_MODEL, system_prompt, declarations)
+    if provider == "nvidia":
+        return OpenAIProvider(client, model or NVIDIA_MODEL, system_prompt, declarations)
     raise ValueError(f"unknown provider: {provider}")
 
 
@@ -107,7 +108,7 @@ class GeminiProvider:
                 if delay > MAX_RATE_LIMIT_WAIT or attempt == max_retries - 1:
                     raise ProviderError(
                         f"Gemini quota for {self.model} is used up (it resets in about {delay / 3600:.1f}h). "
-                        "Try another --model or --provider groq.")
+                        "Try another --model or --provider nvidia.")
                 print(f" -Rate limited, waiting {delay:.0f}s before retrying...")
                 time.sleep(delay)
 
@@ -125,7 +126,7 @@ Only call the tools you were given. There are no other tools (no browser, repo_b
 """
 
 class OpenAIProvider:
-    """Any OpenAI-compatible chat API (Groq, OpenRouter, a local Ollama...)."""
+    """Any OpenAI-compatible chat API (NVIDIA, OpenRouter, a local Ollama...)."""
 
     def __init__(self, client, model, system_prompt, declarations):
         self.client = client
@@ -152,8 +153,8 @@ class OpenAIProvider:
                     model=self.model, messages=self.messages, tools=self.tools, tool_choice="auto")
                 break
             except APIStatusError as e:
-                # gpt-oss was trained with built-in tools (e.g. "repo_browser.open_file") and
-                # sometimes calls them; Groq rejects the call with a 400. Tell the model which
+                # some models invent tools they were trained with (e.g. "repo_browser.open_file");
+                # APIs that check tool calls reject them with a 400. Tell the model which
                 # tools exist and let it try again instead of stopping the run.
                 if (e.status_code == 400 and "tool call validation failed" in str(e.message).lower()
                         and attempt < max_bad_tool_calls):
