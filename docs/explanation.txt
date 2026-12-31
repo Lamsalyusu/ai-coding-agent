@@ -91,8 +91,11 @@ Latest score: 13/16 (no hints in the prompt, graded with hidden tests).
   --repo         GitHub repo "owner/name"; cloned into workspace/ and used as --dir
   --github       give the agent GitHub tools through MCP (needs --repo)
   --allow-push   let the agent push branches, comment and open pull requests
+  --issue N      shortcut for "fix issue #N" with --github (repo from DEFAULT_REPO)
   --auto-merge   let the agent review and merge its own PR, which closes the issue
                  (needs --github and --allow-push)
+  --merge-pr N   review an existing PR #N and merge it if the tests pass; the
+                 agent can't edit code in this mode (needs --github, --allow-push)
   --test-cmd     command that checks the work (default: auto-detect)
   --provider     gemini or nvidia (default from config.py)
   --model        model name (default from config.py)
@@ -124,6 +127,16 @@ config.py
   MAX_TEST_FAILURES    give up after this many failed test checks (3)
   MAX_RATE_LIMIT_WAIT  if a rate limit asks us to wait longer than this
                        (120 s), it's the daily quota, so stop instead
+  DEFAULT_REPO         the repo --issue / --merge-pr use when --repo isn't given
+  REPO_SETTINGS        per-repo defaults (test command, max steps), so short
+                       commands like "--issue 45 --allow-push" are enough
+
+ui.py
+  The demo web UI: uv run streamlit run ui.py
+  build_command(...)   turns the form into the main.py command line
+  pull_request_links() finds PR links in the output, shown at the end
+  The page shows the command, runs main.py, and streams its output live,
+  so all the logic and safety rules stay in main.py and the agent.
 
 call_function.py
   The list of local tools, and the function that runs one.
@@ -196,6 +209,8 @@ agent/merge_guard.py
                                     run AND the tests passed after the last edit
   pr_number_from_result(result)
       Finds the PR number in GitHub's answer (JSON "number" or a /pull/N URL).
+  A PR named with --merge-pr is added to the allowed list at the start
+  (MergeGuard(approved_prs)); the "tests passed" rule still applies.
 
 agent/repo_setup.py
   prepare_repo(repo)
@@ -203,6 +218,10 @@ agent/repo_setup.py
       it's already there, fetches and switches to the latest default branch.
       Refuses to continue if the folder has uncommitted changes. Returns the
       folder and the default branch name.
+  checkout_pr(folder, number)
+      For --merge-pr: fetches pull request #number's code into a local branch
+      "pr-<number>" and switches to it, so the tests check exactly the code
+      that would be merged.
   _git(cwd, *args)
       Runs one git command and raises an error if it fails.
 

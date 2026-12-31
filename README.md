@@ -157,6 +157,25 @@ NVIDIA_API_KEY=your_key_here      # optional, for --provider nvidia (build.nvidi
 GITHUB_TOKEN=your_token_here      # optional, for --github (needs Issues, Pull requests, Contents: read and write)
 ```
 
+### Demo UI
+
+```bash
+uv run streamlit run ui.py
+```
+
+Opens a page in your browser: pick what the agent should do (fix a GitHub issue, review and merge a pull request, or fix a bug in a local folder), fill in a number, and click **Run**. The agent's output streams in live, and the page shows the exact command it runs. Run it on your own computer only: it uses the keys in `.env`.
+
+### Short commands
+
+`DEFAULT_REPO` and `REPO_SETTINGS` in `config.py` hold the repo and its test command, so the common cases are short:
+
+```bash
+uv run main.py --issue 45 --allow-push                 # fix issue #45, open a PR
+uv run main.py --issue 45 --allow-push --auto-merge    # ...then review and merge it
+uv run main.py --merge-pr 44 --allow-push              # review PR #44, merge if it passes
+uv run main.py --issue 45                              # safe: fix and commit locally only
+```
+
 ### Run the agent
 
 ```bash
@@ -181,6 +200,9 @@ uv run main.py "fix the bug in parse(), commit it to a new branch and push it" -
 
 # GitHub issue -> fix -> PR -> self-review -> merge (closes the issue)
 uv run main.py "fix issue #12" --repo you/some-repo --github --allow-push --auto-merge
+
+# review an existing pull request and merge it if the tests pass (no code edits)
+uv run main.py "review and merge PR #13" --repo you/some-repo --github --allow-push --merge-pr 13
 ```
 
 When the agent says it's done, its work is checked with the project's tests (`tests.py`, `pytest`, or `--test-cmd`). If the project has no tests, the agent's answer is printed without that check. `workspace/` is git-ignored, so you can clone repos there for the agent to work on.
@@ -208,7 +230,8 @@ benchmark/runs/<task_name>/agent_log.txt
 main.py                 command-line options; starts the agent
 agent/agent_loop.py     the agent loop, retries, test feedback loop, which tools each run gets
 call_function.py        the list of local tools; runs the tool the model asked for
-config.py               model name and limits
+config.py               models, limits, default repo and per-repo settings
+ui.py                   the demo web UI (Streamlit)
 functions/              the agent's tools (tree, search, read, run, test, edit, write, git)
 calculator/             a sample project to try the agent on by hand
 workspace/              (git-ignored) clone repos here for the agent to work on

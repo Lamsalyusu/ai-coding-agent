@@ -83,8 +83,20 @@ AUTO_MERGE_STEPS = """7. Review your pull request: read its diff with github_pul
 You can only merge the pull request you opened in this run, and only if the tests passed after your last edit.
 """
 
+REVIEW_PR_PROMPT = """
+REVIEW MODE: the user asked you to review and merge the existing pull request #{number}.
+Its code is already checked out in the working directory. Do not edit any files.
+1. Read the pull request with github_pull_request_read (method "get") and its diff (method "get_diff").
+   If it mentions an issue ("Fixes #..."), read that issue with github_issue_read.
+2. Run the tests with run_tests.
+3. Post your review as a comment on the PR with github_add_issue_comment (issue_number = {number}):
+   what the change does, any problems you found, and whether it is safe to merge.
+4. If the change is correct and the tests pass, merge it with github_merge_pull_request
+   (pullNumber = {number}, merge_method "squash"). Otherwise do not merge; explain why in your reply.
+"""
+
 def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default_branch="main",
-                auto_merge=False):
+                auto_merge=False, merge_pr=None):
     # start from the local tools, then add the ones that depend on this run's options
     funcs = dict(function_map)
     declarations = list(tool_declarations)
@@ -108,7 +120,7 @@ def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default
     github_client = None
     if repo:
         from mcp_client.tool_registry import load_github_tools, GITHUB_TOOLS
-        allowed = GITHUB_TOOLS + AUTO_MERGE_TOOLS if auto_merge else GITHUB_TOOLS
+        allowed = GITHUB_TOOLS + AUTO_MERGE_TOOLS if (auto_merge or merge_pr is not None) else GITHUB_TOOLS
         github_funcs, github_declarations, github_client = load_github_tools(allowed)
         if not allow_push:
             # without --allow-push the agent may only read from GitHub: no comments, no PRs
@@ -119,14 +131,23 @@ def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default
 
         owner, name = repo.split("/")
         steps = (PUSH_STEPS if allow_push else NO_PUSH_STEPS).format(default_branch=default_branch)
-        if auto_merge:
+        if merge_pr is not None:
+            steps = REVIEW_PR_PROMPT.format(number=merge_pr)
+            # review mode: the agent checks the PR, it doesn't change it
+            for name in ("edit_file", "write_file", "git_commit", "git_push", "github_create_pull_request"):
+                funcs.pop(name, None)
+            declarations = [d for d in declarations if d.name in funcs]
+        elif auto_merge:
             steps += AUTO_MERGE_STEPS
+        if auto_merge or merge_pr is not None:
             # the merge rules are checked in code, not just asked for in the prompt
-            MergeGuard().install(funcs)
+            approved = [merge_pr] if merge_pr is not None else []
+            MergeGuard(approved).install(funcs)
         system_prompt += GITHUB_PROMPT.format(
             repo=repo, owner=owner, name=name, default_branch=default_branch,
             write_tools=(", github_add_issue_comment, github_create_pull_request" if allow_push else "")
-                        + (", github_pull_request_read, github_merge_pull_request" if auto_merge else ""),
+                        + (", github_pull_request_read, github_merge_pull_request"
+                           if (auto_merge or merge_pr is not None) else ""),
             push_steps=steps,
         )
 
@@ -134,9 +155,9 @@ def build_tools(working_dir, test_cmd=None, allow_push=False, repo=None, default
 
 def run_agent(client, prompt, working_dir, verbose=False, test_cmd=None, allow_push=False,
               repo=None, default_branch="main", provider=PROVIDER, model=None, max_steps=MAX_ITERS,
-              auto_merge=False):
+              auto_merge=False, merge_pr=None):
     funcs, declarations, system_prompt, github_client = build_tools(
-        working_dir, test_cmd, allow_push, repo, default_branch, auto_merge)
+        working_dir, test_cmd, allow_push, repo, default_branch, auto_merge, merge_pr)
     try:
         llm = create_provider(provider, client, model, system_prompt, declarations)
         _agent_loop(llm, prompt, working_dir, verbose, test_cmd, funcs, max_steps)

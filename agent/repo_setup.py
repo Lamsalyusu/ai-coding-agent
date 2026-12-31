@@ -37,3 +37,14 @@ def prepare_repo(repo):
     _git(folder, "switch", default_branch)
     _git(folder, "pull", "--ff-only", "origin", default_branch)
     return folder, default_branch
+
+def checkout_pr(folder, number):
+    """Checks out pull request #number's code as local branch "pr-<number>".
+
+    Used by --merge-pr, so the tests run on exactly the code that would be merged.
+    """
+    branch = f"pr-{number}"
+    print(f" -Checking out pull request #{number} as {branch}")
+    _git(folder, "fetch", "origin", f"+pull/{number}/head:{branch}")
+    _git(folder, "switch", branch)
+    return branch
